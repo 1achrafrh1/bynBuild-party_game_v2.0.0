@@ -106,8 +106,11 @@ class LudoGame extends Game {
     p = p == -1 ? 0 : p + val;
     pieces[s.id]![piece] = p;
     used[die] = true;
-    if (p < 52) _capture(s.id, (colorIndex[s.id]! * 13 + p) % 52);
-    last = '${room.nameOf(s.id)} حرّك القطعة ${piece + 1} بـ $val';
+    final captured = p < 52 && _capture(s.id, (colorIndex[s.id]! * 13 + p) % 52);
+    if (captured) bonus = true;
+    last = captured
+        ? '${room.nameOf(s.id)} أكل قطعة من الخصم وحصل على دور إضافي'
+        : '${room.nameOf(s.id)} حرّك القطعة ${piece + 1} بـ $val';
     seq++;
     if (pieces[s.id]!.every((v) => v == 58)) {
       winner = s.id;
@@ -121,16 +124,21 @@ class LudoGame extends Game {
     room.push();
   }
 
-  void _capture(String movingId, int global) {
-    if (safe.contains(global)) return;
+  bool _capture(String movingId, int global) {
+    if (safe.contains(global)) return false;
+    var captured = false;
     for (final id in order) {
       if (id == movingId) continue;
       final start = colorIndex[id]! * 13;
       for (var i = 0; i < 4; i++) {
         final p = pieces[id]![i];
-        if (p >= 0 && p < 52 && (start + p) % 52 == global) pieces[id]![i] = -1;
+        if (p >= 0 && p < 52 && (start + p) % 52 == global) {
+          pieces[id]![i] = -1;
+          captured = true;
+        }
       }
     }
+    return captured;
   }
 
   void _nextTurn() {

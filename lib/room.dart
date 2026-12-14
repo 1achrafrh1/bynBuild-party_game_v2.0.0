@@ -265,7 +265,13 @@ class Room extends ChangeNotifier {
         final b = bound;
         if (b != null && b.ws == ws) {
           b.ws = null;
-          if (!_dead) notifyListeners();
+          // A visitor who leaves before submitting a name has not claimed a seat.
+          // Release that temporary reservation so the next visitor gets the next free seat.
+          if (b.name.trim().isEmpty && !b.isHost) {
+            b.key = null;
+            b.token = _tok();
+          }
+          if (!_dead) push();
         }
       }, onError: (_) {});
     } else {
@@ -367,7 +373,7 @@ class Room extends ChangeNotifier {
         old.close();
       } catch (_) {}
     }
-    _send(ws, {'t': 'joined'});
+    _send(ws, {'t': 'joined', 'player': s.id, 'seat': slots.indexOf(s) + 1});
     push();
     return s;
   }
@@ -409,6 +415,8 @@ class Room extends ChangeNotifier {
       if (o != s && o.name.toLowerCase() == n.toLowerCase()) return err(s, 'هذا الاسم مستعمل، اختر اسمًا آخر');
     }
     s.name = n;
+    final w = s.ws;
+    if (w != null) _send(w, {'t': 'named', 'player': s.id, 'seat': slots.indexOf(s) + 1});
     push();
   }
 

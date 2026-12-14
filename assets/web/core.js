@@ -19,16 +19,21 @@ function rnd(n) {
 }
 function sget(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
 function sset(k, v) { try { localStorage.setItem(k, v); } catch (e) { } }
+function tabget(k) { try { return sessionStorage.getItem(k); } catch (e) { return null; } }
+function tabset(k, v) { try { sessionStorage.setItem(k, v); } catch (e) { } }
 
 App.init = function () {
   var q;
   try { q = new URLSearchParams(location.search); } catch (e) { q = { get: function () { return null; } }; }
   App.slot = q.get('s');
   App.tok = q.get('t');
-  App.roomMode = q.get('room') === '1';
+  var roomParam = q.get('room') || '';
+  App.roomMode = roomParam === '1' || roomParam.indexOf('1/player=') === 0;
   if (App.roomMode) {
-    var rk = sget('pg_room_key');
-    if (!rk) { rk = rnd(24); sset('pg_room_key', rk); }
+    // The shared QR landing URL starts a fresh visitor session; the assigned-seat URL
+    // keeps that tab's key so refresh/reconnect returns to the same player.
+    var rk = roomParam === '1' ? null : tabget('pg_room_key');
+    if (!rk) { rk = rnd(24); tabset('pg_room_key', rk); }
     App.key = rk;
   } else if (App.slot) {
     var k = sget('pg_key_' + App.slot);
@@ -87,12 +92,21 @@ App.connect = function () {
 };
 
 App.onMsg = function (m) {
-  if (m.t === 'joined') { App.joined = true; }
+  if (m.t === 'joined') { App.joined = true; App.playerId = m.player || null; }
+  else if (m.t === 'named') {
+    App.playerId = m.player || App.playerId;
+    if (App.roomMode && App.playerId) {
+      var seat = Number(String(App.playerId).replace(/^p/, '')) || m.seat || 1;
+      try { history.replaceState(null, '', '/?room=1/player=' + seat); } catch (e) {}
+    }
+  }
   else if (m.t === 'err') {
     if (m.fatal) { App.fatal = m.msg || 'تعذر الدخول'; try { App.ws.close(); } catch (e) { } App.draw(); }
     else App.toast(m.msg || 'خطأ');
   } else if (m.t === 'state') {
     App.st = m;
+    var currentGame = m.room && Games[m.room.game];
+    if (currentGame && currentGame.onState) currentGame.onState(m);
     App.draw();
   } else if (m.t === 'ev') {
     var G = App.st && Games[App.st.room.game];
