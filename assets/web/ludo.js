@@ -1,101 +1,256 @@
 (function () {
-  var L = { selected: null, die: null, rolling: false, preview: [1, 1], rollTimer: null, previewTimer: null };
-  var track = [[6,1],[6,2],[6,3],[6,4],[6,5],[5,6],[4,6],[3,6],[2,6],[1,6],[0,6],[0,7],[0,8],[1,8],[2,8],[3,8],[4,8],[5,8],[6,9],[6,10],[6,11],[6,12],[6,13],[6,14],[7,14],[8,14],[8,13],[8,12],[8,11],[8,10],[8,9],[9,8],[10,8],[11,8],[12,8],[13,8],[14,8],[14,7],[14,6],[13,6],[12,6],[11,6],[10,6],[9,6],[8,5],[8,4],[8,3],[8,2],[8,1],[8,0],[7,0],[6,0]];
-  var lanes = [
-    [[7,0],[7,1],[7,2],[7,3],[7,4],[7,5]],
-    [[0,7],[1,7],[2,7],[3,7],[4,7],[5,7]],
-    [[7,14],[7,13],[7,12],[7,11],[7,10],[7,9]],
-    [[14,7],[13,7],[12,7],[11,7],[10,7],[9,7]]
+  var COLORS = ['#e53935', '#43a047', '#fdd835', '#1e88e5'];
+  var LIGHT = ['#ffcdd2', '#c8e6c9', '#fff59d', '#bbdefb'];
+  var CNAME = ['الأحمر', 'الأخضر', 'الأصفر', 'الأزرق'];
+  var START = [0, 13, 26, 39];
+  var STARS = [8, 21, 34, 47];
+  var HOME = [
+    [[1, 7], [2, 7], [3, 7], [4, 7], [5, 7]],
+    [[7, 1], [7, 2], [7, 3], [7, 4], [7, 5]],
+    [[13, 7], [12, 7], [11, 7], [10, 7], [9, 7]],
+    [[7, 13], [7, 12], [7, 11], [7, 10], [7, 9]]
   ];
-  var bases = [ [[2,2],[4,2],[2,4],[4,4]], [[2,10],[4,10],[2,12],[4,12]], [[10,10],[12,10],[10,12],[12,12]], [[10,2],[12,2],[10,4],[12,4]] ];
-  var baseRects = [[0,0],[0,9],[9,9],[9,0]];
-  var colors = ['#e65353','#37b77a','#f2bd42','#4c8fe8'];
-  var names = ['الأحمر','الأخضر','الأصفر','الأزرق'];
-  var safe = {0:1,8:1,13:1,21:1,26:1,34:1,39:1,47:1};
-  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
-  function circle(x,y,r,fill,stroke,sw,attrs) { return '<circle cx="'+x+'" cy="'+y+'" r="'+r+'" fill="'+fill+'" stroke="'+(stroke||'#fff')+'" stroke-width="'+(sw||2)+'" '+(attrs||'')+'/>'; }
-  function rect(x,y,w,h,fill,stroke,rx) { return '<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" rx="'+(rx||2)+'" fill="'+fill+'" stroke="'+(stroke||'#aab0bd')+'" stroke-width="1.2"/>'; }
-  function cell(x,y,fill,number,star) {
-    var px=x*40, py=y*40;
-    return rect(px,py,40,40,fill,'#aeb5c4',3) + (star ? '<text x="'+(px+20)+'" y="'+(py+19)+'" text-anchor="middle" font-size="15" fill="#d19a26">★</text><text x="'+(px+20)+'" y="'+(py+33)+'" text-anchor="middle" font-size="8" font-weight="900" fill="#536078">'+number+'</text>' : '<text x="'+(px+20)+'" y="'+(py+24)+'" text-anchor="middle" font-size="11" font-weight="900" fill="#536078">'+number+'</text>');
+  var HOMEEND = [[6, 7], [7, 6], [8, 7], [7, 8]];
+  var ORIG = [[0, 0], [9, 0], [9, 9], [0, 9]];
+  var SPOT = [[1, 1], [4, 1], [1, 4], [4, 4]];
+  var PIPS = { 0: [], 1: [4], 2: [0, 8], 3: [0, 4, 8], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8] };
+  var MEDALS = ['🥇', '🥈', '🥉'];
+
+  function buildTrack() {
+    var t = [], i;
+    for (i = 1; i <= 5; i++) t.push([i, 6]);
+    for (i = 5; i >= 0; i--) t.push([6, i]);
+    t.push([7, 0]); t.push([8, 0]);
+    for (i = 1; i <= 5; i++) t.push([8, i]);
+    for (i = 9; i <= 14; i++) t.push([i, 6]);
+    t.push([14, 7]); t.push([14, 8]);
+    for (i = 13; i >= 9; i--) t.push([i, 8]);
+    for (i = 9; i <= 14; i++) t.push([8, i]);
+    t.push([7, 14]); t.push([6, 14]);
+    for (i = 13; i >= 9; i--) t.push([6, i]);
+    for (i = 5; i >= 0; i--) t.push([i, 8]);
+    t.push([0, 7]); t.push([0, 6]);
+    return t;
   }
-  function canPiece(g,id,pi) {
-    if (!g.myTurn || id !== App.st.room.you.id || !g.dice) return false;
-    var p=(g.pieces[id]||[])[pi];
-    for(var d=0;d<2;d++) if(!g.used[d] && (p===-1 ? g.dice[d]===6 : p<58 && p+g.dice[d]<=58)) return true;
-    return false;
+  var TRACK = buildTrack();
+  var L = { disp: {}, tgt: {}, seq: -1, tmr: null, cap: {}, st: null };
+
+  function arr(a) { return a || []; }
+  function has(a, v) { for (var i = 0; i < a.length; i++) if (a[i] === v) return true; return false; }
+
+  function cell(col, r, tok) {
+    var c;
+    if (r < 0) c = [ORIG[col][0] + SPOT[tok][0], ORIG[col][1] + SPOT[tok][1]];
+    else if (r <= 50) c = TRACK[(START[col] + r) % 52];
+    else if (r <= 55) c = HOME[col][r - 51];
+    else c = HOMEEND[col];
+    return c;
   }
-  function svg(st) {
-    var g=st.g, ids=g.order||[], ci=g.colorIndex||{}, pieces=g.pieces||{};
-    var h='<svg viewBox="0 0 600 600" class="ludo-board" role="img" aria-label="لوحة لودو مرقمة">';
-    h+='<defs><filter id="tokenShadow" x="-50%" y="-50%" width="200%" height="200%"><feDropShadow dx="0" dy="2" stdDeviation="2" flood-opacity=".38"/></filter></defs>';
-    h+='<rect x="1" y="1" width="598" height="598" rx="20" fill="#f8f7f2" stroke="#d6d9e1" stroke-width="3"/>';
-    for(var c=0;c<4;c++){
-      var br=baseRects[c],x=br[0]*40,y=br[1]*40;
-      h+='<rect x="'+x+'" y="'+y+'" width="240" height="240" rx="13" fill="'+colors[c]+'"/>';
-      h+='<rect x="'+(x+35)+'" y="'+(y+35)+'" width="170" height="170" rx="18" fill="#fff" stroke="'+colors[c]+'" stroke-width="5"/>';
-      h+='<text x="'+(x+120)+'" y="'+(y+24)+'" text-anchor="middle" font-size="13" font-weight="900" fill="#fff">'+names[c]+'</text>';
-      for(var k=0;k<4;k++){var bp=bases[c][k];h+=circle(bp[0]*40+20,bp[1]*40+20,18,'#f8f9fc',colors[c],4);}
+
+  function boardSvg() {
+    var s = '<svg viewBox="0 0 15 15" class="lsvg"><rect x="0" y="0" width="15" height="15" fill="#fff"/>', i, c, t;
+    for (c = 0; c < 4; c++) {
+      var o = ORIG[c];
+      s += '<rect x="' + o[0] + '" y="' + o[1] + '" width="6" height="6" fill="' + COLORS[c] + '"/>' +
+        '<rect x="' + (o[0] + 0.8) + '" y="' + (o[1] + 0.8) + '" width="4.4" height="4.4" rx=".6" fill="#fff"/>';
+      for (i = 0; i < 4; i++) s += '<circle cx="' + (o[0] + SPOT[i][0] + 0.5) + '" cy="' + (o[1] + SPOT[i][1] + 0.5) + '" r=".62" fill="' + LIGHT[c] + '" stroke="' + COLORS[c] + '" stroke-width=".08"/>';
     }
-    for(var i=0;i<track.length;i++){
-      var p=track[i],fill='#fff';
-      if(i===0)fill=colors[0]; if(i===13)fill=colors[1]; if(i===26)fill=colors[2]; if(i===39)fill=colors[3];
-      h+=cell(p[0],p[1],fill,i+1,!!safe[i]);
+    for (i = 0; i < 52; i++) {
+      t = TRACK[i];
+      var fill = '#fff', k;
+      for (k = 0; k < 4; k++) if (START[k] === i) fill = COLORS[k];
+      s += '<rect x="' + t[0] + '" y="' + t[1] + '" width="1" height="1" fill="' + fill + '" stroke="#9aa5b8" stroke-width=".05"/>';
+      if (has(STARS, i)) s += '<text x="' + (t[0] + 0.5) + '" y="' + (t[1] + 0.78) + '" font-size=".8" text-anchor="middle" fill="#7a869f">★</text>';
     }
-    for(var c2=0;c2<4;c2++)for(var j=0;j<6;j++){
-      var q=lanes[c2][j];
-      h+=cell(q[0],q[1],colors[c2],53+j,false);
-    }
-    h+='<path d="M240 240 L360 240 L300 300 Z" fill="'+colors[0]+'" stroke="#fff" stroke-width="2"/><path d="M360 240 L360 360 L300 300 Z" fill="'+colors[3]+'" stroke="#fff" stroke-width="2"/><path d="M360 360 L240 360 L300 300 Z" fill="'+colors[2]+'" stroke="#fff" stroke-width="2"/><path d="M240 360 L240 240 L300 300 Z" fill="'+colors[1]+'" stroke="#fff" stroke-width="2"/><circle cx="300" cy="300" r="10" fill="#fff" stroke="#c9ced8" stroke-width="2"/>';
-    h+='<text x="300" y="386" text-anchor="middle" font-size="10" font-weight="900" fill="#fff">FINISH</text>';
-    for(var oi=0;oi<ids.length;oi++){
-      var id=ids[oi], colorIndex=Number(ci[id]||0), arr=pieces[id]||[];
-      for(var pi=0;pi<4;pi++){
-        var prog=arr[pi]==null?-1:arr[pi], x2,y2;
-        if(prog<0){var b=bases[colorIndex][pi];x2=b[0]*40+20;y2=b[1]*40+20;}
-        else if(prog<52){var t=track[(colorIndex*13+prog)%52];x2=t[0]*40+20;y2=t[1]*40+20;}
-        else if(prog<58){var ln=lanes[colorIndex][prog-52];x2=ln[0]*40+20;y2=ln[1]*40+20;}
-        else {var off=[[-11,-11],[11,-11],[-11,11],[11,11]][pi];x2=300+off[0];y2=300+off[1];}
-        var sel=L.selected&&L.selected.id===id&&L.selected.piece===pi;
-        var valid=canPiece(g,id,pi);
-        h+=circle(x2,y2,13,colors[colorIndex],sel?'#fff':(valid?'#17213c':'#343b4b'),sel?5:(valid?4:2),'class="ludo-token '+(valid?'valid':'')+'" filter="url(#tokenShadow)" data-a="ludopick" data-id="'+id+'" data-piece="'+pi+'"');
-        h+=circle(x2-4,y2-4,3,'rgba(255,255,255,.8)','none',0);
-        if(valid) h+=circle(x2,y2,17,'none','#f0b743',2,'stroke-dasharray="3 3" pointer-events="none"');
+    for (c = 0; c < 4; c++) {
+      for (i = 0; i < 5; i++) {
+        t = HOME[c][i];
+        s += '<rect x="' + t[0] + '" y="' + t[1] + '" width="1" height="1" fill="' + COLORS[c] + '" stroke="#fff" stroke-width=".05"/>';
       }
     }
-    return h+'</svg>';
+    s += '<polygon points="6,6 9,6 7.5,7.5" fill="' + COLORS[1] + '"/><polygon points="9,6 9,9 7.5,7.5" fill="' + COLORS[2] + '"/>' +
+      '<polygon points="9,9 6,9 7.5,7.5" fill="' + COLORS[3] + '"/><polygon points="6,9 6,6 7.5,7.5" fill="' + COLORS[0] + '"/>';
+    return s + '</svg>';
   }
-  function playerBar(st){var g=st.g,ids=g.order||[],h='';for(var i=0;i<ids.length;i++){var id=ids[i],ci=g.colorIndex[id]||0;h+='<div class="ludo-player '+(g.cur===id?'active':'')+'"><i style="background:'+colors[ci]+'"></i><span>'+esc(App.name(id))+'</span>'+(g.cur===id?' <b>دوره</b>':'')+'</div>';}return h;}
-  function diceHtml(st){
-    var g=st.g,vals=g.dice||[],used=g.used||[true,true],h='';
-    for(var d=0;d<2;d++){
-      var val=L.rolling?L.preview[d]:(vals[d]==null?'⚄':vals[d]);
-      var canRoll=g.myTurn&&g.canRoll&&!L.rolling;
-      var selectedProgress=L.selected&&g.pieces[L.selected.id]?g.pieces[L.selected.id][L.selected.piece]:null;
-      var selectedCan=selectedProgress!==null&&(selectedProgress===-1?vals[d]===6:(selectedProgress<58&&selectedProgress+vals[d]<=58));
-      var canUse=g.myTurn&&vals[d]!=null&&!used[d]&&!!L.selected&&selectedCan&&!L.rolling;
-      var action=canRoll?'ludoroll':'ludodie';
-      var disabled=!(canRoll||canUse);
-      h+='<button class="ludo-die '+(used[d]?'used':'')+' '+(L.rolling?'rolling':'')+' '+(L.die===d?'chosen':'')+'" data-a="'+action+'" data-die="'+d+'" '+(disabled?'disabled':'')+'><span class="die-face">'+val+'</span><small>'+(canRoll?'اضغط للرمي':'النرد '+(d+1))+'</small></button>';
+
+  function keyOf(pid, tok) { return pid + '_' + tok; }
+  function tokensHtml(g) {
+    var h = '';
+    for (var i = 0; i < g.order.length; i++) {
+      var pid = g.order[i], col = g.colors[pid];
+      for (var t = 0; t < 4; t++) h += '<div class="lt c' + col + '" id="tk-' + pid + '-' + t + '"></div>';
     }
     return h;
   }
-  function render(st){
-    var g=st.g,me=st.room.you.id,html='';
-    if(g.phase==='ready') html='<div class="top"><span>🎲</span><b class="nm">'+esc(App.name(me))+'</b><b class="logo">LUDO</b></div><div class="center"><div class="icon">🎲</div><h1>لعبة Ludo</h1><p class="muted">'+g.order.length+' لاعبين — 4 قطع لكل لاعب، وجوج ديال النرد.</p><p class="muted">في انتظار المسير ليبدأ اللعبة...</p></div>';
-    else if(g.phase==='over') html='<div class="top"><span>🏁</span><b class="nm">انتهت اللعبة</b><b class="logo">LUDO</b></div><div class="center"><div class="icon">🏆</div><h1>'+(g.winner?'فاز '+esc(App.name(g.winner)):'انتهت اللعبة')+'</h1><p class="muted">'+esc(g.last)+'</p><button class="btn" data-a="ludobegin">🔁 لعبة جديدة</button><p class="muted">انتظر المسير ليعيدك إلى غرفة الانتظار.</p></div>';
-    else html='<div class="top"><span>🎲</span><b class="nm">'+esc(App.name(me))+'</b><b class="logo">LUDO</b></div><div class="ludo-players">'+playerBar(st)+'</div><div class="ludo-turn '+(g.myTurn?'mine':'')+'"><span>'+(g.myTurn?'⭐ دورك الآن':'⏳ الدور على '+esc(App.name(g.cur)))+'</span><small>'+esc(g.last)+'</small></div><div class="ludo-board-wrap">'+svg(st)+'</div><div class="ludo-controls"><div class="ludo-dice-area"><div class="ludo-dice">'+diceHtml(st)+'</div><div class="ludo-hint">'+(g.myTurn?(g.canRoll?'اضغط على أي نرد لرمي النردين':'اختار قطعة ديالك ثم النرد المناسب لتحريكها'):'انتظر حتى يوصل دورك')+'</div></div><div class="ludo-actions"><span class="ludo-rule">6 لإخراج القطعة<br>والوصول بالضبط للنهاية</span></div></div>';
-    return {key:'ludo-'+g.phase+'-'+g.seq+'-'+(L.selected?L.selected.id+L.selected.piece:'x')+'-'+(L.die==null?'x':L.die)+'-'+(L.rolling?'roll':'still'),html:html};
+
+  function place() {
+    var g = L.st && L.st.g;
+    if (!g) return;
+    var groups = {}, pid, t, key, c, i;
+    for (i = 0; i < g.order.length; i++) {
+      pid = g.order[i];
+      for (t = 0; t < 4; t++) {
+        c = cell(g.colors[pid], L.disp[keyOf(pid, t)], t);
+        var gk = c[0] + ',' + c[1];
+        (groups[gk] = groups[gk] || []).push([pid, t, c]);
+      }
+    }
+    var OFF = [[-0.2, -0.2], [0.2, -0.2], [-0.2, 0.2], [0.2, 0.2]];
+    for (var k in groups) {
+      var list = groups[k];
+      for (i = 0; i < list.length; i++) {
+        var el = $('#tk-' + list[i][0] + '-' + list[i][1]);
+        if (!el) continue;
+        var ox = 0, oy = 0;
+        if (list.length > 1) { ox = OFF[i % 4][0]; oy = OFF[i % 4][1]; }
+        el.style.left = ((list[i][2][0] + 0.5 + ox) / 15 * 100) + '%';
+        el.style.top = ((list[i][2][1] + 0.5 + oy) / 15 * 100) + '%';
+      }
+    }
   }
-  function stopRoll(){if(L.previewTimer){clearInterval(L.previewTimer);L.previewTimer=null;}if(L.rollTimer){clearTimeout(L.rollTimer);L.rollTimer=null;}L.rolling=false;}
-  H.ludobegin=function(){L.selected=null;L.die=null;stopRoll();App.act({a:'begin'});};
-  H.ludoroll=function(){
-    if(L.rolling||!App.st||!App.st.g.myTurn||!App.st.g.canRoll)return;
-    L.selected=null;L.die=null;L.rolling=true;L.rollSeq=App.st.g.seq;L.preview=[1,1];App.draw();
-    L.previewTimer=setInterval(function(){L.preview=[1+Math.floor(Math.random()*6),1+Math.floor(Math.random()*6)];var fs=document.querySelectorAll('.die-face');for(var i=0;i<fs.length&&i<2;i++)fs[i].textContent=String(L.preview[i]);},75);
-    L.rollTimer=setTimeout(function(){if(L.previewTimer){clearInterval(L.previewTimer);L.previewTimer=null;}App.act({a:'roll'});L.rollTimer=setTimeout(function(){if(L.rolling){stopRoll();App.draw();}},2200);},900);
-  };
-  H.ludopick=function(d,b){var id=b.getAttribute('data-id'),piece=Number(b.getAttribute('data-piece'));if(!App.st||!App.st.g.myTurn)return;if(id!==App.st.room.you.id){App.toast('اختار قطعة ديالك');return;}if(L.selected&&L.selected.id===id&&L.selected.piece===piece)L.selected=null;else L.selected={id:id,piece:piece};App.draw();};
-  H.ludodie=function(d,b){var die=Number(b.getAttribute('data-die'));if(!L.selected)return App.toast('اختار القطعة أولاً');App.act({a:'move',piece:L.selected.piece,die:die});L.die=null;L.selected=null;App.draw();};
-  Games.ludo={render:render,reset:function(){stopRoll();L.selected=null;L.die=null;},onState:function(st){if(L.rolling&&st.g&&st.g.seq!==L.rollSeq)stopRoll();}};
+
+  function stepAnim() {
+    var g = L.st && L.st.g;
+    if (!g || g.phase !== 'play') return;
+    var changed = false;
+    for (var i = 0; i < g.order.length; i++) {
+      for (var t = 0; t < 4; t++) {
+        (function (key) {
+          var d = L.disp[key], a = L.tgt[key];
+          if (d === a || d === undefined) return;
+          if (a < 0) {
+            if (!L.cap[key]) {
+              L.cap[key] = setTimeout(function () { L.disp[key] = L.tgt[key]; L.cap[key] = null; place(); }, 450);
+            }
+          } else if (d < 0) { L.disp[key] = 0; changed = true; }
+          else if (d < a) { L.disp[key] = d + 1; changed = true; }
+          else { L.disp[key] = a; changed = true; }
+        })(keyOf(g.order[i], t));
+      }
+    }
+    if (changed) place();
+  }
+
+  function setTargets(g, jump) {
+    for (var i = 0; i < g.order.length; i++) {
+      var pid = g.order[i];
+      for (var t = 0; t < 4; t++) {
+        var key = keyOf(pid, t), r = g.pos[pid][t];
+        L.tgt[key] = r;
+        if (jump || L.disp[key] === undefined) L.disp[key] = r;
+      }
+    }
+  }
+
+  function playersHtml(st) {
+    var g = st.g, h = '';
+    for (var i = 0; i < g.order.length; i++) {
+      var pid = g.order[i], fin = has(g.finished, pid), done = 0;
+      for (var t = 0; t < 4; t++) if (g.pos[pid][t] === 56) done++;
+      h += '<div class="lp' + (g.cur === pid && g.phase === 'play' ? ' cur' : '') + (fin ? ' fin' : '') + '"><i style="background:' + COLORS[g.colors[pid]] + '"></i>' +
+        esc(App.name(pid)) + (fin ? ' <span class="n">#' + (g.finished.indexOf(pid) + 1) + '</span>' : ' <span class="n">🏠 ' + done + '/4</span>') + '</div>';
+    }
+    return h;
+  }
+  function diceHtml(v) {
+    var on = PIPS[v] || [], h = '';
+    for (var i = 0; i < 9; i++) h += '<span class="pip' + (has(on, i) ? ' on' : '') + '"></span>';
+    return h;
+  }
+  function statusText(st) {
+    var g = st.g, me = st.room.you.id;
+    if (g.phase !== 'play') return '';
+    if (g.myTurn && g.canRoll) return 'دورك! اضغط على النرد 🎲';
+    if (g.myTurn && arr(g.legal).length > 1) return 'اختر القطعة التي تريد تحريكها';
+    return g.last ? esc(g.last) : ('الدور على ' + esc(App.name(g.cur)));
+  }
+
+  function top(st) {
+    return '<div class="top"><span>🎲</span><b class="nm">' + esc(st.room.you.name) + '</b><span class="chip">' +
+      (st.g.colors && st.g.colors[st.room.you.id] != null ? CNAME[st.g.colors[st.room.you.id]] : '') + '</span></div>';
+  }
+
+  function playHtml(st) {
+    var g = st.g;
+    return top(st) + '<div class="lpl" id="lpl">' + playersHtml(st) + '</div>' +
+      '<div class="lbw"><div class="lboard">' + boardSvg() + tokensHtml(g) + '</div></div>' +
+      '<div class="ldb"><div class="dice" id="dice">' + diceHtml(g.rolled != null ? g.rolled : g.lastRoll) + '</div>' +
+      '<div class="lstat" id="lstat">' + statusText(st) + '</div></div>';
+  }
+
+  function sync(st) {
+    var g = st.g, me = st.room.you.id;
+    L.st = st;
+    setTargets(g, false);
+    var el = $('#lpl'); if (el) el.innerHTML = playersHtml(st);
+    var d = $('#dice');
+    if (d) {
+      d.innerHTML = diceHtml(g.rolled != null ? g.rolled : g.lastRoll);
+      var cls = 'dice' + (g.canRoll ? ' can' : '');
+      if (L.seq !== g.seq && g.rolled != null) cls += ' roll';
+      d.className = cls;
+      if (g.canRoll) d.setAttribute && d.setAttribute('data-a', 'lroll');
+      else if (d.removeAttribute) d.removeAttribute('data-a');
+    }
+    var s = $('#lstat');
+    if (s) { s.innerHTML = statusText(st); s.className = 'lstat' + (g.myTurn ? ' me' : ''); }
+    var legal = arr(g.legal);
+    for (var i = 0; i < g.order.length; i++) {
+      var pid = g.order[i];
+      for (var t = 0; t < 4; t++) {
+        var tk = $('#tk-' + pid + '-' + t);
+        if (!tk) continue;
+        var can = pid === me && has(legal, t);
+        tk.className = 'lt c' + g.colors[pid] + (can ? ' can' : '');
+        if (can) { if (tk.setAttribute) { tk.setAttribute('data-a', 'lmove'); tk.setAttribute('data-t', String(t)); } }
+        else if (tk.removeAttribute) { tk.removeAttribute('data-a'); }
+      }
+    }
+    L.seq = g.seq;
+    place();
+  }
+
+  function render(st) {
+    var g = st.g;
+    if (g.phase === 'ready') {
+      var names = [];
+      for (var i = 0; i < g.order.length; i++) names.push('<span style="color:' + COLORS[g.colors[g.order[i]]] + '">' + esc(App.name(g.order[i])) + '</span>');
+      return {
+        key: 'ludo-ready',
+        html: top(st) + '<div class="center"><div class="icon">🎲</div><h1 class="gold">لودو</h1>' +
+          '<p class="muted">ارمِ النرد وحرّك قطعك الأربع حول اللوحة إلى البيت.<br>تحتاج <b class="gold">6</b> لإخراج قطعة من القاعدة.<br>' +
+          'اركب على قطعة الخصم لتأكلها (إلا في الخانات الآمنة ⭐). الستة والأكل والوصول للبيت يعطونك رمية إضافية.<br>' +
+          'أول من يُدخل قطعه الأربع يأخذ أعلى نقاط.</p>' +
+          '<p class="muted"><span class="gold">الألوان:</span><br>' + names.join(' • ') + '</p><p class="muted">في انتظار المسير ليبدأ...</p></div>'
+      };
+    }
+    if (g.phase === 'over') {
+      var r = arr(g.results), h = '';
+      for (var j = 0; j < r.length; j++) {
+        h += '<div class="row"><span class="medal">' + (j < 3 ? MEDALS[j] : r[j].place) + '</span><span class="nm">' + esc(App.name(r[j].id)) +
+          '</span><span class="tag gold">+' + r[j].pts + '</span></div>';
+      }
+      var w = r.length ? App.name(r[0].id) : '';
+      return {
+        key: 'ludo-over',
+        html: top(st) + '<div class="center" style="flex:0 0 auto"><div class="icon">🏆</div><h1>' + esc(w) + ' فاز!</h1></div><div style="margin-top:12px">' + h +
+          '</div><p class="muted" style="text-align:center">في انتظار المسير لبدء لعبة جديدة...</p>'
+      };
+    }
+    return { key: 'ludo-play', html: playHtml(st) };
+  }
+
+  function after(st) {
+    if (st.g.phase !== 'play') return;
+    L.disp = {}; L.tgt = {}; L.cap = {}; L.seq = -1; L.st = st;
+    setTargets(st.g, true);
+    sync(st);
+    if (!L.tmr) L.tmr = setInterval(stepAnim, 140);
+  }
+  function update(st) { if (st.g.phase === 'play') sync(st); }
+
+  H.lroll = function () { var g = App.st.g; if (g.canRoll) App.act({ a: 'roll' }); };
+  H.lmove = function (d) { App.act({ a: 'move', tok: Number(d.t) }); };
+
+  Games.ludo = { render: render, after: after, update: update, reset: function () { }, _track: TRACK };
 })();

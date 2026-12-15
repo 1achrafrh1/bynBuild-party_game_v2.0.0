@@ -4,10 +4,10 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'draw.dart';
+import 'ludo.dart';
 import 'mafia.dart';
 import 'models.dart';
 import 'uno.dart';
-import 'ludo.dart';
 import 'room.dart';
 import 'widgets.dart';
 
@@ -192,7 +192,8 @@ class _RoomTab extends StatelessWidget {
                   ? _MafiaConsole(room: room, game: g).build(ctx)
                   : (g is DrawGame
                       ? _DrawConsole(room: room, game: g).build(ctx)
-                      : (g is UnoGame ? _UnoConsole(room: room, game: g).build(ctx)
+                      : (g is UnoGame
+                          ? _UnoConsole(room: room, game: g).build(ctx)
                           : (g is LudoGame ? _LudoConsole(room: room, game: g).build(ctx) : [const Text('...')])))),
         );
       },
@@ -220,15 +221,21 @@ class _RoomTab extends StatelessWidget {
               ),
           ]),
         const SizedBox(height: 6),
-        const Text('شغّل نقطة الاتصال (Hotspot) من إعدادات هاتفك. جميع اللاعبين يمسحون نفس QR للدخول، سواء من كاميرا الهاتف أو من داخل التطبيق.',
+        const Text('شغّل نقطة الاتصال (Hotspot) من إعدادات هاتفك ثم اضغط تحديث ↻. اللاعبون يتصلون بها ويمسحون الـ QR.',
             style: TextStyle(color: Colors.white60, fontSize: 12.5, height: 1.5)),
-        const SizedBox(height: 12),
-        if (room.running && room.ip != null)
-          Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
-            QrImageView(data: room.roomUrl, size: 178, backgroundColor: Colors.white, padding: const EdgeInsets.all(9)),
-            const SizedBox(height: 5),
-            const Text('QR موحّد لجميع اللاعبين', style: TextStyle(color: gold, fontWeight: FontWeight.w900)),
-          ])),
+      ])),
+      goldCard(Column(children: [
+        const Text('📲 رمز الانضمام', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+        const SizedBox(height: 10),
+        GestureDetector(
+          onTap: () => _bigQr(ctx),
+          child: QrImageView(data: room.roomUrl, size: 220, backgroundColor: Colors.white, padding: const EdgeInsets.all(10)),
+        ),
+        const SizedBox(height: 8),
+        const Text('رمز واحد لكل اللاعبين: كل واحد يمسحه ويكتب اسمه ويأخذ مقعده تلقائيًا.\nاضغط على الرمز لتكبيره.',
+            textAlign: TextAlign.center, style: TextStyle(color: Colors.white60, fontSize: 12.5, height: 1.5)),
+        const SizedBox(height: 4),
+        Text('المنضمّون: ${room.readyCount} / ${room.slots.length}', style: const TextStyle(color: gold, fontWeight: FontWeight.w900)),
       ])),
       goldCard(Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         const Text('🎮 اختر اللعبة', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
@@ -241,10 +248,16 @@ class _RoomTab extends StatelessWidget {
           Expanded(child: _gameTile('🃏', const UnoLogo(size: 18), 'uno', true)),
         ]),
         const SizedBox(height: 8),
-        Row(children: [Expanded(child: _gameTile('🎲', const Text('Ludo · 2-4', style: TextStyle(fontWeight: FontWeight.w900)), 'ludo', true)), const Spacer(), const Spacer()]),
+        Row(children: [
+          Expanded(child: _gameTile('🎲', const Text('لودو', style: TextStyle(fontWeight: FontWeight.w900)), 'ludo', true)),
+          const SizedBox(width: 8),
+          const Expanded(child: SizedBox()),
+          const SizedBox(width: 8),
+          const Expanded(child: SizedBox()),
+        ]),
       ])),
       goldCard(Column(children: [
-        _stepper('👥 عدد اللاعبين', room.playerCount, () => room.setPlayerCount(room.playerCount - 1), () => room.setPlayerCount(room.playerCount + 1)),
+        _stepper('👥 أقصى عدد للاعبين', room.playerCount, () => room.setPlayerCount(room.playerCount - 1), () => room.setPlayerCount(room.playerCount + 1)),
         if (room.gameId == 'mafia')
           _stepper('🔪 عدد المافيا (الأقصى ${room.maxMafia(room.playerCount)})', room.mafiaCount,
               () => room.setMafia(room.mafiaCount - 1), () => room.setMafia(room.mafiaCount + 1),
@@ -273,17 +286,21 @@ class _RoomTab extends StatelessWidget {
       const SizedBox(height: 4),
       FilledButton.icon(
         style: goldButton(),
-        onPressed: room.allReady
+        onPressed: room.canStart
             ? () {
                 final e = room.startGame();
                 if (e != null) ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text(e)));
               }
             : null,
         icon: const Icon(Icons.play_arrow_rounded),
-        label: Text(
-            room.allReady ? 'ابدأ اللعبة' : 'في انتظار اللاعبين (${room.slots.where((s) => s.ready).length}/${room.slots.length})',
+        label: Text(room.canStart ? 'ابدأ اللعبة (${room.readyCount} لاعبين)' : 'في انتظار اللاعبين (${room.readyCount})',
             style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w900)),
       ),
+      if (!room.canStart && room.startHint.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Text(room.startHint, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white60, fontSize: 13)),
+        ),
       const SizedBox(height: 20),
     ];
   }
@@ -321,7 +338,7 @@ class _RoomTab extends StatelessWidget {
     ]);
   }
 
-  void _bigQr(BuildContext ctx, Slot s, int i) {
+  void _bigQr(BuildContext ctx) {
     showDialog<void>(
       context: ctx,
       builder: (c) => Dialog(
@@ -329,11 +346,11 @@ class _RoomTab extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.all(18),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text('اللاعب ${i + 1}', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: gold)),
+            const Text('امسحوا هذا الرمز', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: gold)),
             const SizedBox(height: 12),
-            QrImageView(data: room.joinUrl(s), size: 270, backgroundColor: Colors.white, padding: const EdgeInsets.all(10)),
+            QrImageView(data: room.roomUrl, size: 280, backgroundColor: Colors.white, padding: const EdgeInsets.all(10)),
             const SizedBox(height: 10),
-            const Text('يمسحه اللاعب من التطبيق (زر «لاعب») أو بكاميرا الهاتف',
+            const Text('من التطبيق (زر «لاعب») أو بكاميرا الهاتف',
                 textAlign: TextAlign.center, style: TextStyle(color: Colors.white60, fontSize: 12.5)),
             const SizedBox(height: 8),
             FilledButton(onPressed: () => Navigator.pop(c), child: const Text('إغلاق')),
@@ -364,19 +381,17 @@ class _RoomTab extends StatelessWidget {
       const SizedBox(width: 12),
       Expanded(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(s.name.isEmpty ? (s.joined ? 'ينتظر كتابة الاسم...' : 'لم يتصل بعد') : s.name,
+          Text(s.name.isEmpty ? (s.joined ? 'ينتظر كتابة الاسم...' : 'مقعد فارغ') : s.name,
               style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
-          Text(s.joined ? (s.online ? '🟢 متصل' : '🟠 انقطع الاتصال') : 'اطلب منه مسح الـ QR',
+          Text(s.joined ? (s.online ? '🟢 متصل' : '🟠 انقطع الاتصال') : 'في انتظار لاعب يمسح الرمز',
               style: const TextStyle(color: Colors.white60, fontSize: 12.5)),
-          if (s.joined)
-            TextButton(
-              style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(0, 30), alignment: Alignment.centerRight),
-              onPressed: () => room.rebind(s),
-              child: const Text('إعادة فتح الرمز / طرد', style: TextStyle(fontSize: 12.5, color: Color(0xFFFF8A80))),
-            ),
         ]),
       ),
-
+      if (s.joined)
+        TextButton(
+          onPressed: () => room.rebind(s),
+          child: const Text('إخراج', style: TextStyle(fontSize: 13, color: Color(0xFFFF8A80))),
+        ),
     ]));
   }
 }
@@ -666,52 +681,63 @@ class _UnoConsole {
   }
 }
 
-// ============================================================ Ludo console
+// ============================================================ ludo console
 
 class _LudoConsole {
   _LudoConsole({required this.room, required this.game});
   final Room room;
   final LudoGame game;
 
+  static const _cn = ['🔴', '🟢', '🟡', '🔵'];
+
   Widget _btn(String t, VoidCallback f, {Color? c}) => Padding(
-    padding: const EdgeInsets.only(top: 8),
-    child: FilledButton(style: goldButton(bg: c), onPressed: f, child: Text(t, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900))),
-  );
+        padding: const EdgeInsets.only(top: 8),
+        child: FilledButton(style: goldButton(bg: c), onPressed: f, child: Text(t, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w900))),
+      );
 
   List<Widget> build(BuildContext ctx) {
-    final controls = <Widget>[];
-    String title, sub;
-    if (game.phase == 'ready') {
-      title = '🎲 لعبة Ludo';
-      sub = '${game.order.length} لاعبين — لكل لاعب أربع قطع، ويستعمل اللاعب النردين في دوره.';
-      controls.add(_btn('▶ ابدأ اللعبة', game.begin));
-    } else if (game.phase == 'play') {
-      title = '🎲 الدور على ${game.curName}';
-      sub = game.dice == null ? 'في انتظار رمي النردين.' : 'نتيجة النرد: ${game.dice![0]} و ${game.dice![1]} — ${game.last}';
-      controls.add(_btn('⏭ تخطي الدور الحالي', game.skipTurn, c: const Color(0xFF455A64)));
-      controls.add(_btn('🏁 إنهاء اللعبة', game.endNow, c: const Color(0xFF6D4C41)));
-    } else {
-      title = '🏁 انتهت لعبة Ludo';
-      sub = game.winner == null ? 'أنهى المسير اللعبة.' : 'الفائز: ${room.nameOf(game.winner)}';
-      controls.add(_btn('🔁 لعبة جديدة', game.begin, c: const Color(0xFF2E7D32)));
-      controls.add(_btn('🏠 رجوع لغرفة الانتظار', room.endGame, c: const Color(0xFF455A64)));
+    var title = '', sub = '';
+    final btns = <Widget>[];
+    switch (game.phase) {
+      case 'ready':
+        title = '🎲 لودو';
+        sub = '${room.slots.length} لاعبين — كل لاعب 4 قطع. تحتاج 6 لإخراج القطعة. الدور الأول على ${game.curName}.';
+        btns.add(_btn('▶ ابدأ اللعبة', game.begin));
+      case 'play':
+        title = '🎲 الدور على ${game.curName}';
+        sub = game.rolled == null ? 'ينتظر رمي النرد' : 'رمى ${game.rolled}\nآخر حدث: ${game.lastText}';
+        btns.add(_btn('⏭ تخطي دور اللاعب', game.skipTurn, c: const Color(0xFF455A64)));
+        btns.add(_btn('🏁 إنهاء اللعبة الآن', game.endNow, c: const Color(0xFF6D4C41)));
+      case 'over':
+        title = '🏁 انتهت اللعبة';
+        sub = 'الفائز: ${room.nameOf(game.finished.first)}';
+        btns.add(_btn('🔁 لعبة جديدة (نفس اللاعبين)', game.redeal, c: const Color(0xFF2E7D32)));
+        btns.add(_btn('🏠 رجوع لغرفة الانتظار', room.endGame, c: const Color(0xFF455A64)));
     }
     return [
       goldCard(Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(title, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: gold)),
         const SizedBox(height: 6),
         Text(sub, style: const TextStyle(color: Colors.white70, height: 1.6)),
-        Text(game.last, style: const TextStyle(color: Colors.white54, fontSize: 12)),
-        ...controls,
+        ...btns,
       ])),
       goldCard(Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Text('👥 اللاعبون والقطع', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+        const Text('👥 اللاعبون', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
         const SizedBox(height: 8),
         for (final id in game.order)
-          Padding(padding: const EdgeInsets.symmetric(vertical: 5), child: Row(children: [
-            Expanded(child: Text(room.nameOf(id), style: const TextStyle(fontWeight: FontWeight.w700))),
-            Text('${game.pieces[id]!.where((p) => p == 58).length}/4 في النهاية', style: const TextStyle(color: gold, fontWeight: FontWeight.w900)),
-          ])),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(children: [
+              Text(_cn[game.color[id] ?? 0]),
+              const SizedBox(width: 8),
+              Expanded(child: Text(room.nameOf(id), style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
+              Text(
+                  game.finished.contains(id)
+                      ? 'المركز ${game.finished.indexOf(id) + 1}'
+                      : '🏠 ${(game.pos[id] ?? const <int>[]).where((r) => r == 56).length}/4',
+                  style: const TextStyle(color: gold, fontWeight: FontWeight.w900)),
+            ]),
+          ),
       ])),
     ];
   }
@@ -776,7 +802,7 @@ class _ScoreTab extends StatelessWidget {
                 ExpansionTile(
                   tilePadding: EdgeInsets.zero,
                   title: Text('${room.history[i]['game']} — ${room.history[i]['title']}'),
-                  subtitle: Text(room.history[i]['game'] == '∩NO'
+                  subtitle: Text(room.history[i]['game'] == '∩NO' || room.history[i]['game'] == 'لودو'
                       ? '${room.history[i]['rounds']} حركة'
                       : '${room.history[i]['rounds']} جولات'),
                   children: [

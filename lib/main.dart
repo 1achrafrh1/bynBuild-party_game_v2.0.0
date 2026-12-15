@@ -122,6 +122,8 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin {
                   Text('🎨 ارسم وخمّن', style: TextStyle(color: Colors.white38, fontSize: 13)),
                   Text('   •   ', style: TextStyle(color: Colors.white24)),
                   UnoLogo(size: 15, color: Colors.white38),
+                  Text('   •   ', style: TextStyle(color: Colors.white24)),
+                  Text('🎲 لودو', style: TextStyle(color: Colors.white38, fontSize: 13)),
                 ]),
               ),
             ]),

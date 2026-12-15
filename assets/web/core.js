@@ -3,7 +3,7 @@ var Games = {};
 var H = {};
 var App = {
   st: null, joined: false, fatal: null, online: false, ws: null,
-  lastKey: '', lastMsg: Date.now(), ui: {}, slot: null, tok: null, key: null, roomMode: false
+  lastKey: '', lastMsg: Date.now(), ui: {}, slot: null, tok: null, key: null
 };
 
 function esc(s) {
@@ -19,27 +19,25 @@ function rnd(n) {
 }
 function sget(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
 function sset(k, v) { try { localStorage.setItem(k, v); } catch (e) { } }
-function tabget(k) { try { return sessionStorage.getItem(k); } catch (e) { return null; } }
-function tabset(k, v) { try { sessionStorage.setItem(k, v); } catch (e) { } }
 
 App.init = function () {
   var q;
   try { q = new URLSearchParams(location.search); } catch (e) { q = { get: function () { return null; } }; }
   App.slot = q.get('s');
   App.tok = q.get('t');
-  var roomParam = q.get('room') || '';
-  App.roomMode = roomParam === '1' || roomParam.indexOf('1/player=') === 0;
-  if (App.roomMode) {
-    // The shared QR landing URL starts a fresh visitor session; the assigned-seat URL
-    // keeps that tab's key so refresh/reconnect returns to the same player.
-    var rk = roomParam === '1' ? null : tabget('pg_room_key');
-    if (!rk) { rk = rnd(24); tabset('pg_room_key', rk); }
-    App.key = rk;
-  } else if (App.slot) {
-    var k = sget('pg_key_' + App.slot);
+  App.room = q.get('r');
+  var k;
+  if (App.slot) {
+    k = sget('pg_key_' + App.slot);
     if (!k) { k = rnd(16); sset('pg_key_' + App.slot, k); }
-    App.key = k;
+  } else {
+    k = sget('pg_key_dev');
+    if (!k && typeof window !== 'undefined' && window.name && window.name.indexOf('pgk:') === 0) k = window.name.slice(4);
+    if (!k) { k = rnd(16); }
+    sset('pg_key_dev', k);
+    try { if (typeof window !== 'undefined') window.name = 'pgk:' + k; } catch (e) { }
   }
+  App.key = k;
 };
 
 App.send = function (o) {
@@ -63,7 +61,7 @@ App.toast = function (msg) {
 };
 
 App.connect = function () {
-  if (App.fatal || (!App.roomMode && (!App.slot || !App.tok))) return;
+  if (App.fatal || !((App.slot && App.tok) || App.room)) return;
   var proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
   var ws;
   try { ws = new WebSocket(proto + location.host + '/ws'); }
@@ -73,7 +71,7 @@ App.connect = function () {
     App.online = true;
     App.lastMsg = Date.now();
     if (Games.draw && Games.draw.reset) Games.draw.reset();
-    App.send(App.roomMode ? { t: 'join', room: true, key: App.key } : { t: 'join', slot: App.slot, tok: App.tok, key: App.key });
+    App.send(App.slot ? { t: 'join', slot: App.slot, tok: App.tok, key: App.key } : { t: 'join', room: App.room, key: App.key });
     App.draw();
   };
   ws.onmessage = function (ev) {
@@ -92,21 +90,13 @@ App.connect = function () {
 };
 
 App.onMsg = function (m) {
-  if (m.t === 'joined') { App.joined = true; App.playerId = m.player || null; }
-  else if (m.t === 'named') {
-    App.playerId = m.player || App.playerId;
-    if (App.roomMode && App.playerId) {
-      var seat = Number(String(App.playerId).replace(/^p/, '')) || m.seat || 1;
-      try { history.replaceState(null, '', '/?room=1/player=' + seat); } catch (e) {}
-    }
-  }
+  if (m.t === 'joined') { App.joined = true; App.claim = null; }
+  else if (m.t === 'claim') { App.claim = m.seats || []; App.draw(); }
   else if (m.t === 'err') {
     if (m.fatal) { App.fatal = m.msg || 'تعذر الدخول'; try { App.ws.close(); } catch (e) { } App.draw(); }
     else App.toast(m.msg || 'خطأ');
   } else if (m.t === 'state') {
     App.st = m;
-    var currentGame = m.room && Games[m.room.game];
-    if (currentGame && currentGame.onState) currentGame.onState(m);
     App.draw();
   } else if (m.t === 'ev') {
     var G = App.st && Games[App.st.room.game];
@@ -133,6 +123,20 @@ function nameHtml(title) {
     '<button class="btn" data-a="setname">دخول</button></div>');
 }
 
+function claimHtml() {
+  var s = App.claim || [];
+  if (!s.length) {
+    return center('🚫', 'اللعبة جارية', 'لا يوجد مقعد متاح الآن للانضمام.<br>إذا كنت لاعبًا انقطع عنك الاتصال جرّب بعد لحظات.',
+      '<button class="btn" data-a="retry">إعادة المحاولة</button>');
+  }
+  var h = '';
+  for (var i = 0; i < s.length; i++) h += '<button class="pick" data-a="claim" data-id="' + esc(s[i].id) + '">' + esc(s[i].name) + '</button>';
+  return center('🔁', 'العودة إلى مقعدك', 'اللعبة بدأت. اختر اسمك للعودة:',
+    '<div style="width:100%;margin-top:10px">' + h + '<button class="btn ghost" data-a="retry">تحديث</button></div>');
+}
+H.claim = function (d) { App.send({ t: 'claim', room: App.room, key: App.key, slot: d.id }); };
+H.retry = function () { try { App.ws.close(); } catch (e) { } };
+
 H.setname = function () {
   var el = $('#nm');
   var v = el ? el.value : '';
@@ -145,8 +149,9 @@ H.rename = function () { App.ui.renaming = true; App.ui.nmv = App.st.room.you.na
 App.draw = function () {
   var bar = $('#bar');
   if (bar) bar.innerHTML = (App.online || App.fatal) ? '' : '<div class="offline">🟠 انقطع الاتصال... جاري إعادة المحاولة</div>';
-  if (App.fatal) { view('fatal', center('⚠️', 'تعذر الدخول', esc(App.fatal) + '<br>تأكد أن الغرفة ما زالت مفتوحة، ثم امسح QR الغرفة من جديد.')); return; }
-  if (!App.roomMode && (!App.slot || !App.tok)) { view('nolink', center('🔗', 'افتح الرابط من الـ QR', 'امسح QR الغرفة من هاتف المسير.')); return; }
+  if (App.fatal) { view('fatal', center('⚠️', 'تعذر الدخول', esc(App.fatal) + '<br>إذا استمرت المشكلة اطلب المساعدة من المسير.')); return; }
+  if (App.claim && !App.st) { view('claim', claimHtml()); return; }
+  if (!((App.slot && App.tok) || App.room)) { view('nolink', center('🔗', 'افتح الرابط من الـ QR', 'امسح الـ QR الخاص بك من هاتف المسير.')); return; }
   if (!App.st) { view('load', '<div class="center"><div class="spin"></div><p class="muted">جاري الاتصال بالمسير...</p></div>'); return; }
   var room = App.st.room, you = room.you;
   if (!you.name || App.ui.renaming) {

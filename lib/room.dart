@@ -8,9 +8,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
 
 import 'draw.dart';
+import 'ludo.dart';
 import 'mafia.dart';
 import 'uno.dart';
-import 'ludo.dart';
 import 'models.dart';
 
 class Slot {
@@ -62,6 +62,9 @@ class Room extends ChangeNotifier {
   String gameId = 'mafia';
   Game? game;
   final history = <Map<String, dynamic>>[];
+  final String roomCode = randStr(Random.secure(), 6);
+  final Set<String> banned = {};
+  int _seq = 0;
 
   // ------------------------------------------------------------------ setup
 
@@ -69,31 +72,34 @@ class Room extends ChangeNotifier {
 
   String _tok() => randStr(_rnd, 6);
 
+  Slot _newSlot() => Slot('p${++_seq}', _tok());
+
   Future<void> start() async {
     for (var i = 0; i < playerCount; i++) {
-      slots.add(Slot('p${i + 1}', _tok()));
+      slots.add(_newSlot());
     }
     await refreshIps();
     await _bind();
   }
 
   Future<void> _bind() async {
-    try {
-      final srv = await HttpServer.bind(InternetAddress.anyIPv4, kPort);
-      if (_dead) {
-        await srv.close(force: true);
+    for (var p = kPort; p < kPort + 10; p++) {
+      try {
+        final srv = await HttpServer.bind(InternetAddress.anyIPv4, p);
+        if (_dead) {
+          await srv.close(force: true);
+          return;
+        }
+        _server = srv;
+        port = p;
+        running = true;
+        error = null;
+        srv.listen(_onRequest, onError: (_) {});
+        notifyListeners();
         return;
-      }
-      _server = srv;
-      port = kPort;
-      running = true;
-      error = null;
-      srv.listen(_onRequest, onError: (_) {});
-    } catch (_) {
-      port = kPort;
-      running = false;
-      error = 'تعذر تشغيل الخادم على المنفذ الثابت $kPort. أغلق أي تطبيق يستعمله ثم أعد المحاولة.';
+      } catch (_) {}
     }
+    error = 'تعذر تشغيل الخادم على المنفذ $kPort';
     notifyListeners();
   }
 
@@ -133,9 +139,12 @@ class Room extends ChangeNotifier {
     } catch (_) {}
   }
 
-  String joinUrl(Slot s) => 'http://${ip ?? ''}:$port/?s=${s.id}&t=${s.token}';
-  String get roomUrl => 'http://${ip ?? ''}:$port/?room=1';
-  String get hostSeatUrl => 'http://127.0.0.1:$port/?s=${slots[0].id}&t=${slots[0].token}';
+  /// One QR for everybody: every phone that scans it takes the first free seat.
+  String get roomUrl => 'http://${ip ?? ''}:$port/?r=$roomCode';
+  String get hostSeatUrl {
+    final h = slots.firstWhere((s) => s.isHost, orElse: () => slots[0]);
+    return 'http://127.0.0.1:$port/?s=${h.id}&t=${h.token}';
+  }
 
   // ------------------------------------------------------------------ lobby settings
 
@@ -147,16 +156,15 @@ class Room extends ChangeNotifier {
     if (!inLobby) return;
     n = n.clamp(minPlayers, maxPlayers).toInt();
     while (slots.length < n) {
-      slots.add(Slot('p${slots.length + 1}', _tok()));
+      slots.add(_newSlot());
     }
     while (slots.length > n) {
-      final s = slots.removeLast();
-      try {
-        s.ws?.close();
-      } catch (_) {}
+      final i = slots.lastIndexWhere((s) => !s.joined && !s.isHost);
+      if (i < 0) break;
+      slots.removeAt(i);
     }
-    playerCount = n;
-    mafiaCount = mafiaCount.clamp(1, maxMafia(n)).toInt();
+    playerCount = slots.length;
+    mafiaCount = mafiaCount.clamp(1, maxMafia(playerCount)).toInt();
     push();
   }
 
@@ -179,9 +187,31 @@ class Room extends ChangeNotifier {
 
   void setHostPlays(bool v) {
     if (!inLobby || hostPlays == v) return;
-    hostPlays = v;
-    slots[0].isHost = v;
-    rebind(slots[0]);
+    if (v) {
+      if (slots.length >= maxPlayers && !slots.any((s) => !s.joined && !s.isHost)) return;
+      hostPlays = true;
+      final h = _newSlot()..isHost = true;
+      slots.insert(0, h);
+      while (slots.length > playerCount) {
+        final i = slots.lastIndexWhere((s) => !s.joined && !s.isHost);
+        if (i < 0) break;
+        slots.removeAt(i);
+      }
+      playerCount = slots.length;
+    } else {
+      hostPlays = false;
+      final i = slots.indexWhere((s) => s.isHost);
+      if (i >= 0) {
+        try {
+          slots[i].ws?.close();
+        } catch (_) {}
+        slots.removeAt(i);
+      }
+      while (slots.length < playerCount) {
+        slots.add(_newSlot());
+      }
+    }
+    push();
   }
 
   void selectGame(String id) {
@@ -190,10 +220,12 @@ class Room extends ChangeNotifier {
     setPlayerCount(playerCount);
   }
 
-  void rebind(Slot s) {
+  /// Frees a seat. By default the old phone is also barred from taking a seat again.
+  void rebind(Slot s, {bool ban = true}) {
     try {
       s.ws?.close();
     } catch (_) {}
+    if (ban && s.key != null && !s.isHost) banned.add(s.key!);
     s.ws = null;
     s.key = null;
     s.token = _tok();
@@ -203,14 +235,38 @@ class Room extends ChangeNotifier {
 
   bool get allReady => slots.every((s) => s.ready);
 
+  int get readyCount => slots.where((s) => s.ready).length;
+
+  /// Enough named players, nobody still typing a name, and the host (if playing) is ready.
+  bool get canStart {
+    if (slots.any((s) => s.joined && !s.ready)) return false;
+    if (hostPlays && !slots.any((s) => s.isHost && s.ready)) return false;
+    return readyCount >= minPlayers && readyCount <= maxPlayers;
+  }
+
+  String get startHint {
+    if (slots.any((s) => s.joined && !s.ready)) return 'بعض اللاعبين لم يكتبوا أسماءهم بعد';
+    if (hostPlays && !slots.any((s) => s.isHost && s.ready)) return 'اكتب اسمك في تبويب «لعبي» أولًا';
+    if (readyCount < minPlayers) return 'يلزم $minPlayers لاعبين على الأقل (المتصلون الآن: $readyCount)';
+    if (readyCount > maxPlayers) return 'هذه اللعبة تدعم حتى $maxPlayers لاعبين، أخرج بعضهم';
+    return '';
+  }
+
+  void _fillSeats() {
+    while (slots.length < playerCount) {
+      slots.add(_newSlot());
+    }
+  }
+
   // ------------------------------------------------------------------ game flow
 
   String? startGame() {
-    if (!allReady) return 'لازم كل اللاعبين يتصلو ويكتبو أسماءهم';
+    if (!canStart) return startHint;
+    slots.removeWhere((s) => !s.ready && !s.isHost);
     Game g;
     switch (gameId) {
       case 'mafia':
-        g = MafiaGame(this, mafiaCount: mafiaCount, revealDead: revealDead);
+        g = MafiaGame(this, mafiaCount: mafiaCount.clamp(1, maxMafia(slots.length)).toInt(), revealDead: revealDead);
       case 'draw':
         g = DrawGame(this, cycles: drawCycles);
       case 'uno':
@@ -218,10 +274,14 @@ class Room extends ChangeNotifier {
       case 'ludo':
         g = LudoGame(this);
       default:
+        _fillSeats();
         return 'هذه اللعبة غير متوفرة بعد';
     }
     final e = g.start();
-    if (e != null) return e;
+    if (e != null) {
+      _fillSeats();
+      return e;
+    }
     game = g;
     push();
     return null;
@@ -230,6 +290,8 @@ class Room extends ChangeNotifier {
   void endGame() {
     game?.dispose();
     game = null;
+    banned.clear();
+    _fillSeats();
     push();
   }
 
@@ -256,6 +318,8 @@ class Room extends ChangeNotifier {
           final m = jsonDecode(data as String) as Map<String, dynamic>;
           if (m['t'] == 'join') {
             bound = _join(ws, m);
+          } else if (m['t'] == 'claim') {
+            bound = _claim(ws, m);
           } else {
             final b = bound;
             if (b != null) _handle(b, m);
@@ -265,13 +329,7 @@ class Room extends ChangeNotifier {
         final b = bound;
         if (b != null && b.ws == ws) {
           b.ws = null;
-          // A visitor who leaves before submitting a name has not claimed a seat.
-          // Release that temporary reservation so the next visitor gets the next free seat.
-          if (b.name.trim().isEmpty && !b.isHost) {
-            b.key = null;
-            b.token = _tok();
-          }
-          if (!_dead) push();
+          if (!_dead) notifyListeners();
         }
       }, onError: (_) {});
     } else {
@@ -325,47 +383,24 @@ class Room extends ChangeNotifier {
 
   String nameOf(String? id) => slotById(id)?.name ?? '—';
 
-  Slot? _join(WebSocket ws, Map<String, dynamic> m) {
-    final key = m['key'] as String?;
-    Slot? s;
-    if (m['room'] == true) {
-      if (key == null || key.length < 8 || key.length > 64) {
-        _send(ws, {'t': 'err', 'msg': 'تعذر التعرف على الجهاز', 'fatal': true});
-        ws.close();
-        return null;
-      }
-      for (final candidate in slots) {
-        if (candidate.key == key) { s = candidate; break; }
-      }
-      if (s == null) {
-        for (final candidate in slots) {
-          if (!candidate.isHost && candidate.key == null) {
-            s = candidate;
-            break;
-          }
-        }
-      }
-      if (s == null) {
-        _send(ws, {'t': 'err', 'msg': 'الغرفة ممتلئة، اطلب من المسير زيادة عدد اللاعبين', 'fatal': true});
-        ws.close();
-        return null;
-      }
-      s.key = key;
-    } else {
-      s = slotById(m['slot'] as String?);
-    }
-    if (s == null || (m['room'] != true && s.token != m['tok'])) {
-      _send(ws, {'t': 'err', 'msg': 'رمز غير صالح، اطلب من المسير رمزًا جديدًا', 'fatal': true});
+  void _fatal(WebSocket ws, String msg) {
+    _send(ws, {'t': 'err', 'msg': msg, 'fatal': true});
+    try {
       ws.close();
-      return null;
-    }
-    if (s.key == null) {
-      s.key = key;
-    } else if (s.key != key) {
-      _send(ws, {'t': 'err', 'msg': 'هذا الرمز مستعمل من هاتف آخر', 'fatal': true});
-      ws.close();
-      return null;
-    }
+    } catch (_) {}
+  }
+
+  void _sendClaim(WebSocket ws) {
+    _send(ws, {
+      't': 'claim',
+      'seats': [
+        for (final x in slots)
+          if (x.ready && !x.isHost && x.ws == null) {'id': x.id, 'name': x.name}
+      ],
+    });
+  }
+
+  void _bindSeat(Slot s, WebSocket ws) {
     final old = s.ws;
     s.ws = ws;
     if (old != null && old != ws) {
@@ -373,8 +408,79 @@ class Room extends ChangeNotifier {
         old.close();
       } catch (_) {}
     }
-    _send(ws, {'t': 'joined', 'player': s.id, 'seat': slots.indexOf(s) + 1});
+    _send(ws, {'t': 'joined'});
     push();
+  }
+
+  Slot? _join(WebSocket ws, Map<String, dynamic> m) {
+    final key = m['key'] as String?;
+    if (key == null || key.length < 8) {
+      _fatal(ws, 'طلب غير صالح');
+      return null;
+    }
+    Slot? s;
+    if (m['slot'] != null) {
+      // seat link (used by the host's own seat)
+      s = slotById(m['slot'] as String?);
+      if (s == null || s.token != m['tok']) {
+        _fatal(ws, 'رمز غير صالح، اطلب من المسير رمزًا جديدًا');
+        return null;
+      }
+      if (s.key == null) {
+        s.key = key;
+      } else if (s.key != key) {
+        _fatal(ws, 'هذا الرمز مستعمل من هاتف آخر');
+        return null;
+      }
+    } else if (m['room'] == roomCode) {
+      if (banned.contains(key)) {
+        _fatal(ws, 'تم إخراجك من الغرفة');
+        return null;
+      }
+      for (final x in slots) {
+        if (x.key == key) s = x;
+      }
+      if (s == null) {
+        if (game != null) {
+          _sendClaim(ws);
+          return null;
+        }
+        for (final x in slots) {
+          if (!x.joined && !x.isHost) {
+            s = x;
+            break;
+          }
+        }
+        if (s == null) {
+          _fatal(ws, 'الغرفة ممتلئة');
+          return null;
+        }
+        s.key = key;
+      }
+    } else {
+      _fatal(ws, 'رمز غير صالح');
+      return null;
+    }
+    if (s == null) return null;
+    _bindSeat(s, ws);
+    return s;
+  }
+
+  /// A phone that lost its identity during a game picks its old seat by name.
+  Slot? _claim(WebSocket ws, Map<String, dynamic> m) {
+    final key = m['key'] as String?;
+    if (key == null || key.length < 8 || m['room'] != roomCode || banned.contains(key)) {
+      _fatal(ws, 'طلب غير صالح');
+      return null;
+    }
+    final s = slotById(m['slot'] as String?);
+    if (s == null || !s.ready || s.isHost || s.ws != null) {
+      _send(ws, {'t': 'err', 'msg': 'هذا المقعد غير متاح الآن، جرّب بعد لحظات'});
+      _sendClaim(ws);
+      return null;
+    }
+    s.key = key;
+    _bindSeat(s, ws);
     return s;
   }
 
@@ -415,8 +521,6 @@ class Room extends ChangeNotifier {
       if (o != s && o.name.toLowerCase() == n.toLowerCase()) return err(s, 'هذا الاسم مستعمل، اختر اسمًا آخر');
     }
     s.name = n;
-    final w = s.ws;
-    if (w != null) _send(w, {'t': 'named', 'player': s.id, 'seat': slots.indexOf(s) + 1});
     push();
   }
 

@@ -1,195 +1,317 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'room.dart';
 
+/// Absolute index (0..51) of each colour's first square on the shared loop.
+const List<int> kLudoStart = [0, 13, 26, 39];
+
+/// Start squares + star squares: tokens standing there cannot be captured.
+const Set<int> kLudoSafe = {0, 13, 26, 39, 8, 21, 34, 47};
+
+/// Token position r: -1 = in the yard, 0..50 = shared loop (relative to own start),
+/// 51..55 = own home column, 56 = home.
 class LudoGame extends Game {
   LudoGame(this.room);
   final Room room;
-  final Random _rnd = Random.secure();
+  final _rnd = Random.secure();
 
-  static const colors = ['red', 'green', 'yellow', 'blue'];
-  static const safe = {0, 8, 13, 21, 26, 34, 39, 47};
   List<String> order = [];
-  final Map<String, List<int>> pieces = {};
-  final Map<String, int> colorIndex = {};
-  List<int>? dice;
-  final List<bool> used = [false, false];
-  int turn = 0;
-  bool bonus = false;
-  String phase = 'ready';
-  String last = 'المسير يجهز اللعبة';
-  String? winner;
-  int seq = 0;
+  final Map<String, int> color = {};
+  final Map<String, List<int>> pos = {};
+  int curIdx = 0, sixes = 0, seq = 0, lastRoll = 0;
+  int? rolled;
+  List<int> legal = [];
+  String phase = 'ready'; // ready play over
+  final List<String> finished = [];
+  String lastText = '', lastBy = '';
+  bool _wait = false, _dead = false;
+  Timer? _timer;
+  List<Map<String, dynamic>> results = [];
 
   @override
   String get id => 'ludo';
   @override
-  String get title => 'Ludo';
+  String get title => 'لودو';
   @override
   bool get isOver => phase == 'over';
-  String get curId => order[turn];
+
+  List<Slot> get slots => room.slots;
+  String get curId => order[curIdx];
   String get curName => room.nameOf(curId);
+  int get active => order.length - finished.length;
+
+  @override
+  void dispose() {
+    _dead = true;
+    _timer?.cancel();
+  }
+
+  void _log(String t, [String by = '']) {
+    lastText = t;
+    lastBy = by;
+    seq++;
+  }
+
+  void _later(int ms, void Function() f) {
+    _wait = true;
+    _timer?.cancel();
+    _timer = Timer(Duration(milliseconds: ms), () {
+      _wait = false;
+      if (!_dead) f();
+    });
+  }
+
+  // ------------------------------------------------------------------ setup
 
   @override
   String? start() {
-    if (room.slots.length < 2 || room.slots.length > 4) return 'لعبة Ludo كتحتاج من 2 حتى 4 لاعبين';
-    order = [for (final s in room.slots) s.id];
-    final palette = order.length == 2 ? [0, 2] : (order.length == 3 ? [0, 1, 2] : [0, 1, 2, 3]);
-    colorIndex..clear()..addEntries([for (var i = 0; i < order.length; i++) MapEntry(order[i], palette[i])]);
-    pieces
-      ..clear()
-      ..addEntries(order.map((id) => MapEntry(id, List<int>.filled(4, -1))));
-    turn = 0;
-    dice = null;
-    used[0] = used[1] = true;
-    bonus = false;
-    winner = null;
+    final n = slots.length;
+    if (n < 2 || n > 4) return 'لودو تدعم من 2 إلى 4 لاعبين';
+    const seats = {
+      2: [0, 2],
+      3: [0, 1, 2],
+      4: [0, 1, 2, 3],
+    };
+    _timer?.cancel();
+    _wait = false;
+    order = [for (final s in slots) s.id]..shuffle(_rnd);
+    color.clear();
+    pos.clear();
+    for (var i = 0; i < n; i++) {
+      color[order[i]] = seats[n]![i];
+      pos[order[i]] = [-1, -1, -1, -1];
+    }
+    finished.clear();
+    results = [];
+    curIdx = 0;
+    sixes = 0;
+    seq = 0;
+    lastRoll = 0;
+    rolled = null;
+    legal = [];
+    lastText = '';
+    lastBy = '';
     phase = 'ready';
-    last = 'اضغط على ابدأ اللعبة';
-    seq++;
     return null;
   }
 
-  @override
-  void dispose() {}
+  void redeal() {
+    if (phase != 'over') return;
+    start();
+    room.push();
+  }
 
   void begin() {
-    if (phase != 'ready' && phase != 'over') return;
-    if (phase == 'over') {
-      for (final id in order) { pieces[id] = List<int>.filled(4, -1); }
-      turn = 0;
-      winner = null;
-    }
+    if (phase != 'ready') return;
     phase = 'play';
-    dice = null;
-    used[0] = used[1] = true;
-    bonus = false;
-    last = 'الدور على ${curName}';
-    seq++;
+    _log('بدأت اللعبة! الدور على $curName');
     room.push();
   }
 
-  bool get canRoll => phase == 'play' && curId.isNotEmpty && (dice == null || used.every((v) => v));
+  // ------------------------------------------------------------------ rules
 
-  void roll(Slot s) {
-    if (phase != 'play' || s.id != curId || !canRoll) return;
-    dice = [_rnd.nextInt(6) + 1, _rnd.nextInt(6) + 1];
-    used[0] = used[1] = false;
-    bonus = dice!.contains(6);
-    last = '${room.nameOf(s.id)} رمى النرد: ${dice![0]} و ${dice![1]}';
-    seq++;
-    _skipImpossible();
-    room.push();
-  }
-
-  bool _canMove(String id, int piece, int die) {
-    final p = pieces[id]![piece];
-    if (p == 58) return false;
-    if (p == -1) return die == 6;
-    return p + die <= 58;
-  }
-
-  void _skipImpossible() {
-    if (dice == null) return;
-    for (var d = 0; d < 2; d++) {
-      if (used[d]) continue;
-      if (!List.generate(4, (i) => i).any((i) => _canMove(curId, i, dice![d]))) used[d] = true;
+  int _next(int from) {
+    var i = from;
+    for (var k = 0; k < order.length; k++) {
+      i = (i + 1) % order.length;
+      if (!finished.contains(order[i])) return i;
     }
-    if (used.every((v) => v)) _nextTurn();
+    return from;
   }
 
-  void move(Slot s, int piece, int die) {
-    if (phase != 'play' || s.id != curId || dice == null || piece < 0 || piece > 3 || die < 0 || die > 1 || used[die]) return;
-    if (!_canMove(s.id, piece, dice![die])) return room.err(s, 'ما يمكنش تحرك هاد القطعة بهاد النرد');
-    final val = dice![die];
-    var p = pieces[s.id]![piece];
-    p = p == -1 ? 0 : p + val;
-    pieces[s.id]![piece] = p;
-    used[die] = true;
-    final captured = p < 52 && _capture(s.id, (colorIndex[s.id]! * 13 + p) % 52);
-    if (captured) bonus = true;
-    last = captured
-        ? '${room.nameOf(s.id)} أكل قطعة من الخصم وحصل على دور إضافي'
-        : '${room.nameOf(s.id)} حرّك القطعة ${piece + 1} بـ $val';
-    seq++;
-    if (pieces[s.id]!.every((v) => v == 58)) {
-      winner = s.id;
-      phase = 'over';
-      room.recordResult(s, win: true, points: 20);
-      for (final other in room.slots) { if (other.id != s.id) room.recordResult(other, win: false); }
-      room.history.add({'game': 'Ludo', 'title': 'الفائز: ${s.name}', 'rounds': seq, 'log': ['🏆 ${s.name} فاز بلعبة Ludo']});
-    } else {
-      _skipImpossible();
-    }
-    room.push();
-  }
-
-  bool _capture(String movingId, int global) {
-    if (safe.contains(global)) return false;
-    var captured = false;
-    for (final id in order) {
-      if (id == movingId) continue;
-      final start = colorIndex[id]! * 13;
-      for (var i = 0; i < 4; i++) {
-        final p = pieces[id]![i];
-        if (p >= 0 && p < 52 && (start + p) % 52 == global) {
-          pieces[id]![i] = -1;
-          captured = true;
+  List<int> _legalMoves(String pid, int v) {
+    final p = pos[pid]!;
+    final out = <int>[];
+    var yardAdded = false;
+    for (var t = 0; t < 4; t++) {
+      final r = p[t];
+      if (r == -1) {
+        if (v == 6 && !yardAdded) {
+          out.add(t);
+          yardAdded = true; // yard tokens are interchangeable
         }
+      } else if (r < 56 && r + v <= 56) {
+        out.add(t);
       }
     }
-    return captured;
-  }
-
-  void _nextTurn() {
-    final gotSix = bonus;
-    turn = gotSix ? turn : (turn + 1) % order.length;
-    dice = null;
-    used[0] = used[1] = true;
-    bonus = false;
-    last = gotSix ? 'حصل ${curName} على دور إضافي بسبب الرقم 6' : 'الدور الآن على ${curName}';
-    seq++;
-  }
-
-  void skipTurn() {
-    if (phase != 'play') return;
-    if (dice != null) _nextTurn();
-    room.push();
-  }
-
-  void endNow() {
-    if (phase != 'play') return;
-    phase = 'over';
-    winner = null;
-    last = 'أنهى المسير اللعبة';
-    seq++;
-    room.push();
+    return out;
   }
 
   @override
   void action(Slot s, Map<String, dynamic> m) {
     switch (m['a']) {
-      case 'begin': if (s.isHost) begin();
-      case 'end': if (s.isHost) endNow();
-      case 'roll': roll(s);
-      case 'move': move(s, ((m['piece'] as num?) ?? -1).toInt(), ((m['die'] as num?) ?? -1).toInt());
+      case 'roll':
+        _rollAct(s.id);
+      case 'move':
+        final t = ((m['tok'] as num?) ?? -1).toInt();
+        if (s.id == curId && !_wait) _move(s.id, t);
     }
   }
 
+  void _rollAct(String pid) {
+    if (phase != 'play' || pid != curId || rolled != null || _wait) return;
+    final v = _rnd.nextInt(6) + 1;
+    rolled = v;
+    lastRoll = v;
+    sixes = v == 6 ? sixes + 1 : 0;
+    final name = room.nameOf(pid);
+    if (sixes >= 3) {
+      legal = [];
+      _log('$name رمى 6 ثلاث مرات متتالية ويخسر دوره', pid);
+      _later(1500, _passTurn);
+    } else {
+      legal = _legalMoves(pid, v);
+      if (legal.isEmpty) {
+        _log('$name رمى $v ولا توجد حركة', pid);
+        _later(1400, _passTurn);
+      } else if (legal.length == 1) {
+        _log('$name رمى $v', pid);
+        final t = legal.first;
+        _later(900, () => _move(pid, t));
+      } else {
+        _log('$name رمى $v — اختر قطعة', pid);
+      }
+    }
+    room.push();
+  }
+
+  void _passTurn() {
+    if (phase != 'play') return;
+    rolled = null;
+    legal = [];
+    sixes = 0;
+    curIdx = _next(curIdx);
+    room.push();
+  }
+
+  void _move(String pid, int t) {
+    if (phase != 'play' || pid != curId || rolled == null || !legal.contains(t)) return;
+    final v = rolled!;
+    final p = pos[pid]!;
+    final c = color[pid]!;
+    final from = p[t];
+    final to = from == -1 ? 0 : from + v;
+    p[t] = to;
+    var bonus = v == 6;
+    var captured = 0;
+    if (to <= 50) {
+      final abs = (kLudoStart[c] + to) % 52;
+      if (!kLudoSafe.contains(abs)) {
+        for (final o in order) {
+          if (o == pid) continue;
+          final q = pos[o]!;
+          for (var k = 0; k < 4; k++) {
+            if (q[k] >= 0 && q[k] <= 50 && (kLudoStart[color[o]!] + q[k]) % 52 == abs) {
+              q[k] = -1;
+              captured++;
+            }
+          }
+        }
+      }
+    }
+    if (captured > 0) bonus = true;
+    final name = room.nameOf(pid);
+    var text = '$name حرّك قطعة';
+    if (from == -1) text = '$name أخرج قطعة من القاعدة';
+    if (captured > 0) text = '$name أكل $captured ${captured == 1 ? 'قطعة' : 'قطع'}! 💥';
+    if (to == 56) {
+      bonus = true;
+      text = '$name أوصل قطعة إلى البيت 🏠';
+    }
+    rolled = null;
+    legal = [];
+    if (p.every((x) => x == 56)) {
+      finished.add(pid);
+      bonus = false;
+      text = '$name أنهى كل قطعه 🎉 (المركز ${finished.length})';
+    }
+    _log(text, pid);
+    if (active <= 1) {
+      _end();
+    } else if (!bonus || finished.contains(pid)) {
+      sixes = 0;
+      curIdx = _next(curIdx);
+    }
+    room.push();
+  }
+
+  // ------------------------------------------------------------------ host controls
+
+  void skipTurn() {
+    if (phase != 'play') return;
+    _timer?.cancel();
+    _wait = false;
+    _log('${room.nameOf(curId)} تخطّاه المسير', curId);
+    _passTurn();
+  }
+
+  void endNow() {
+    if (phase != 'play') return;
+    _end();
+    room.push();
+  }
+
+  int _progress(String pid) {
+    var sum = 0;
+    for (final r in pos[pid]!) {
+      sum += r + 1;
+    }
+    return sum;
+  }
+
+  void _end() {
+    if (phase == 'over') return;
+    _timer?.cancel();
+    _wait = false;
+    final rest = [
+      for (final id in order)
+        if (!finished.contains(id)) id
+    ]..sort((a, b) => _progress(b).compareTo(_progress(a)));
+    finished.addAll(rest);
+    phase = 'over';
+    rolled = null;
+    legal = [];
+    final n = order.length;
+    results = [];
+    for (var i = 0; i < finished.length; i++) {
+      final s = room.slotById(finished[i])!;
+      final pts = (n - 1 - i) * 10;
+      results.add({'id': s.id, 'place': i + 1, 'pts': pts});
+      room.recordResult(s, win: i == 0, points: pts);
+    }
+    room.history.add({
+      'game': 'لودو',
+      'title': 'الفائز: ${room.nameOf(finished.first)}',
+      'rounds': seq,
+      'log': [
+        for (final r in results) '${r['place']}. ${room.nameOf(r['id'] as String)} — ${r['pts']} نقطة',
+      ],
+    });
+  }
+
+  // ------------------------------------------------------------------ view
+
   @override
-  Map<String, dynamic> view(Slot s) => {
-    'phase': phase,
-    'order': order,
-    'cur': phase == 'over' ? winner : curId,
-    'myTurn': phase == 'play' && curId == s.id,
-    'pieces': {for (final id in order) id: pieces[id]},
-    'dice': dice,
-    'used': used,
-    'bonus': bonus,
-    'canRoll': canRoll && curId == s.id,
-    'last': last,
-    'seq': seq,
-    'winner': winner,
-    'colorIndex': colorIndex,
-  };
+  Map<String, dynamic> view(Slot s) {
+    final myTurn = phase == 'play' && curId == s.id;
+    final g = <String, dynamic>{
+      'phase': phase,
+      'order': order,
+      'colors': color,
+      'pos': pos,
+      'cur': curId,
+      'rolled': rolled,
+      'lastRoll': lastRoll,
+      'last': lastText,
+      'lastBy': lastBy,
+      'seq': seq,
+      'finished': finished,
+      'myTurn': myTurn,
+      'canRoll': myTurn && rolled == null && !_wait,
+      'legal': myTurn && rolled != null && !_wait ? legal : <int>[],
+    };
+    if (phase == 'over') g['results'] = results;
+    return g;
+  }
 }

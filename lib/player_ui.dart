@@ -9,9 +9,8 @@ String? parseJoinUrl(String? raw) {
   if (raw == null) return null;
   final u = Uri.tryParse(raw.trim());
   if (u == null || u.scheme != 'http' || u.host.isEmpty) return null;
-  final roomJoin = u.queryParameters['room'] == '1';
-  final seatJoin = u.queryParameters['s'] != null && u.queryParameters['t'] != null;
-  if (!roomJoin && !seatJoin) return null;
+  final q = u.queryParameters;
+  if (q['r'] == null && (q['s'] == null || q['t'] == null)) return null;
   return u.toString();
 }
 
@@ -106,7 +105,7 @@ class _PlayerPageState extends State<PlayerPage> {
             margin: const EdgeInsets.symmetric(horizontal: 24),
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(color: const Color(0xCC000000), borderRadius: BorderRadius.circular(16)),
-            child: const Text('وجّه الكاميرا نحو QR الغرفة في هاتف المسير',
+            child: const Text('وجّه الكاميرا نحو الـ QR الخاص بك في هاتف المسير',
                 textAlign: TextAlign.center, style: TextStyle(fontSize: 16)),
           ),
         ),
